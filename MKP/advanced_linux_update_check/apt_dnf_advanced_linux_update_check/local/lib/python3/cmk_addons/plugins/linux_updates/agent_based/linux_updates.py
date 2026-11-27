@@ -5,7 +5,7 @@ linux_updates - check plug-ins for package updates on Linux
 
 Author:   Marius Gielnik
 Project:  https://github.com/Majus420/checkmk/tree/main/MKP/advanced_linux_update_check
-Version:  1.3.3
+Version:  1.3.5
 License:  GPL-2.0-or-later
 
 Section:  linux_updates (agent plug-in "linux_updates", deployed by the bakery
@@ -191,6 +191,10 @@ def parse_linux_updates(string_table: StringTable) -> Section | None:
         elif key == "refresh":
             s.refresh_ts, s.refresh_status = _f(rest[0]), rest[1]
         elif key == "upd":
+            # source packages (.src/.nosrc, listed by repoquery when a source
+            # repository is enabled) are never installed by an update
+            if rest[1].lower().endswith((".src", ".nosrc")):
+                continue
             s.updates.append(
                 Update(
                     kind=rest[0],
@@ -398,6 +402,59 @@ def _classify(
     return "normal"
 
 
+_MAX_NAMES = 8
+
+
+def _pkg_name(package: str) -> str:
+    """name.arch -> name (dnf/yum/zypper); apt names have no arch suffix"""
+    name, _sep, arch = package.rpartition(".")
+    return name if name and arch in _RPM_ARCHES else package
+
+
+_RPM_ARCHES = frozenset(
+    ("noarch", "x86_64", "i686", "i586", "i386", "aarch64", "ppc64le", "ppc64", "s390x", "armv7hl", "riscv64")
+)
+
+
+def _names(items: Sequence[Rated]) -> str:
+    names = sorted({_pkg_name(r.update.package) for r in items}, key=str.lower)
+    text = ", ".join(names[:_MAX_NAMES])
+    return text + (f" (+{len(names) - _MAX_NAMES} more)" if len(names) > _MAX_NAMES else "")
+
+
+def _compact_details(rated: Sequence[Rated]) -> CheckResult:
+    """One line per tier and advisory instead of one line per package.
+
+    Package versions and the full CVE list are in the HW/SW inventory
+    (or set "Details: per package" in the rule).
+    """
+    for tier in TIERS:
+        items = [r for r in rated if r.tier == tier]
+        if not items:
+            continue
+        due = sum(1 for r in items if r.state is not State.OK)
+        head = f"{TIER_TITLES[tier].upper()}: {len(items)} packages"
+        if due:
+            head += f", {due} overdue"
+        yield Result(state=State.OK, notice=head)
+        groups: dict[str, list[Rated]] = {}
+        for r in items:
+            key = r.update.advisories.split(",")[0].strip() if r.update.advisories else ""
+            groups.setdefault(key, []).append(r)
+        for key, members in sorted(groups.items(), key=lambda kv: (kv[0] == "", -max(m.age for m in kv[1]), kv[0])):
+            age = render.timespan(max(m.age for m in members))
+            sev = next((m.update.severity for m in members if m.update.severity), "")
+            kev = any(c.kev for m in members for c in m.cves)
+            label = key or "without advisory"
+            extra = f", {sev}" if sev else ""
+            extra += ", actively exploited" if kev else ""
+            extra += ", dist-upgrade only" if all(m.update.kind == "dist" for m in members) else ""
+            yield Result(
+                state=State.OK,
+                notice=f"- {label}{extra}, open {age}: {_names(members)}",
+            )
+
+
 def check_linux_updates_pending(item: str, params: Mapping[str, Any], section: Section) -> CheckResult:
     now = time.time()
     ensure_threatdb_fresh(now)
@@ -406,6 +463,7 @@ def check_linux_updates_pending(item: str, params: Mapping[str, Any], section: S
     epss_threshold = params.get("epss_threshold")
     configs = {t: _tier_config(params, t) for t in TIERS}
     enabled = {t: configs[t] is not None for t in TIERS}
+    full = params.get("details", "compact") == "full"
 
     eco = ecosystem_from_host(section.os_id, section.os_version) if section.backend == "apt" else None
     db = load_ecosystem(eco) if eco else None
@@ -435,7 +493,15 @@ def check_linux_updates_pending(item: str, params: Mapping[str, Any], section: S
         if due and len(due) != len(items):
             text += f", {len(due)} overdue"
         if tier in ("zero_day", "critical"):
-            ids = sorted({c.cve for r in items for c in r.cves if (tier == "critical" or c.kev)})
+            # most critical first: actively exploited, then highest EPSS
+            best: dict[str, Cve] = {}
+            for r in items:
+                for c in r.cves:
+                    if tier == "critical" or c.kev:
+                        prev = best.get(c.cve)
+                        if prev is None or (c.kev, c.epss) > (prev.kev, prev.epss):
+                            best[c.cve] = c
+            ids = [c.cve for c in sorted(best.values(), key=lambda c: (not c.kev, -c.epss, c.cve))]
             if ids:
                 text += f" [{', '.join(ids[:3])}{', ...' if len(ids) > 3 else ''}]"
         yield Result(state=State.worst(*(r.state for r in items)), summary=text)
@@ -480,7 +546,9 @@ def check_linux_updates_pending(item: str, params: Mapping[str, Any], section: S
         yield Result(state=State.OK, notice="no KEV/EPSS data on this site (see Repository Health service)")
 
     order = {t: i for i, t in enumerate(TIERS)}
-    for r in sorted(rated, key=lambda x: (order[x.tier], -x.age, x.update.package)):
+    if not full:
+        yield from _compact_details(rated)
+    for r in (sorted(rated, key=lambda x: (order[x.tier], -x.age, x.update.package)) if full else []):
         u = r.update
         info = f"{TIER_TITLES[r.tier]}, open {render.timespan(r.age)}"
         if u.kind == "dist":

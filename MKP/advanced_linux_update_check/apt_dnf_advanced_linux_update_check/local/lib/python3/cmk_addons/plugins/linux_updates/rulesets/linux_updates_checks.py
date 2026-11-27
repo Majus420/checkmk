@@ -30,6 +30,8 @@ from cmk.rulesets.v1.form_specs import (
     Percentage,
     RegularExpression,
     ServiceState,
+    SingleChoice,
+    SingleChoiceElement,
     SimpleLevels,
     TimeMagnitude,
     TimeSpan,
@@ -226,6 +228,22 @@ def _form_updates() -> Dictionary:
                     0,
                     "Only collected if the bakery rule refreshes the package metadata (refresh=auto); "
                     "uses the same minimum interval.",
+                ),
+            ),
+            "details": DictElement(
+                required=False,
+                parameter_form=SingleChoice(
+                    title=Title("Details"),
+                    help_text=Help(
+                        "Compact: one line per advisory with package names. "
+                        "Per package: one line per package with versions, advisories and CVEs. "
+                        "Versions and the full CVE list are always in the HW/SW inventory."
+                    ),
+                    elements=[
+                        SingleChoiceElement(name="compact", title=Title("Compact (per advisory)")),
+                        SingleChoiceElement(name="full", title=Title("Per package")),
+                    ],
+                    prefill=DefaultValue("compact"),
                 ),
             ),
             "ignore": DictElement(

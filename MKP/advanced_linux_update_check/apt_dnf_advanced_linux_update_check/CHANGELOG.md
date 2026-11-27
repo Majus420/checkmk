@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.5 – 2026-11-27
+
+- Fix: on RHEL family hosts with an enabled source repository, source packages (`.src`, `.nosrc`) were reported as pending updates (seen on Oracle Linux 8: 82 of 112 "normal" updates). `dnf update` never installs them. The agent plug-in (dnf and yum) no longer lists them, and the check ignores them in output of older agent plug-ins, so the fix takes effect without re-baking agents
+- Pending Updates: details are compact by default — one line per tier and advisory with the package names instead of one line per package with versions and CVE lists, and no state marker on every line (the tier line carries the state). The summary keeps the three most critical CVE IDs (actively exploited first, then highest EPSS). New rule option "Details": Compact (default) / Per package (previous output). Versions and the full CVE list stay in the HW/SW inventory
+- Tested against: compact and per-package details with dnf (grouping by advisory, packages without advisory, more than 8 packages) and apt (names with dots, dist-upgrade only), dnf4 repoquery with and without source repository, yum check-update with .src lines, old agent output containing .src lines, package names containing "src" (e.g. libsrc-utils), dash and bash
+
 ## 1.3.3 – 2026-11-11
 
 - Fix: "package database problems" was reported while another package operation was running (unattended-upgrades, Ansible, manual apt) and always on agents running as non-root. `apt-get check` needs the dpkg lock and failed on it; it now runs without locking (`Debug::NoLocking`), like the simulated upgrade. Real dependency problems are still detected

@@ -5,7 +5,7 @@
 #
 # Author:   Marius Gielnik
 # Project:  https://github.com/Majus420/checkmk/tree/main/MKP/advanced_linux_update_check
-# Version:  1.3.3
+# Version:  1.3.5
 # License:  GPL-2.0-or-later
 #
 # Purpose:  Collects everything the "linux_updates" check plug-ins need:
@@ -46,7 +46,7 @@
 #           $MK_VARDIR/linux_updates.* may be deleted.
 # -----------------------------------------------------------------------------
 
-PLUGIN_VERSION="1.3.3"
+PLUGIN_VERSION="1.3.5"
 
 LC_ALL=C
 LANG=C
@@ -436,7 +436,7 @@ collect_dnf() {
     # shellcheck disable=SC2086
     $NICE $_dnf repoquery --upgrades --latest-limit=1 \
         --qf "%{name}|%{arch}|%{epoch}:%{version}-%{release}|%{repoid}$_nl" 2>>"$TMP/msgs" |
-        grep '|' | sort -u >"$TMP/avail"
+        awk -F'|' 'NF >= 4 && $2 != "src" && $2 != "nosrc"' | sort -u >"$TMP/avail"
 
     # advisories: ID  Severity/Type  NEVRA   (dnf4)  /  Name Type Severity Package Issued (dnf5)
     if [ "$DNF5" = "1" ]; then
@@ -507,6 +507,7 @@ collect_yum() {
              { line = (buf == "" ? $0 : buf " " $0); n = split(line, f, " ")
                if (n < 3) { buf = line; next }
                buf = ""; na = f[1]; arch = na; sub(/.*\./, "", arch); sub(/\.[^.]*$/, "", na)
+               if (arch == "src" || arch == "nosrc") next
                evr = f[2]; if (evr !~ /:/) evr = "0:" evr
                print na "|" arch "|" evr "|" f[3] }' | sort -u >"$TMP/avail"
     $NICE yum -q -C updateinfo list updates 2>>"$TMP/msgs" |
