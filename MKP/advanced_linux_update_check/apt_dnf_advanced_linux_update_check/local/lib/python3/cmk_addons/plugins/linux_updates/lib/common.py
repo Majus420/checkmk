@@ -7,6 +7,7 @@ Project:  https://github.com/Majus420/checkmk/tree/main/MKP/advanced_linux_updat
 License:  GPL-2.0-or-later
 
 - dpkg version comparison (same algorithm as dpkg --compare-versions)
+- rpm version comparison and kernel flavor (newer kernel installed)
 - location and loading of the threat database written by
   ~/local/bin/linux_updates_threatdb
 - mapping of a host's OS to a threat database ecosystem
@@ -95,6 +96,87 @@ def vercmp(a: str, b: str) -> int:
     if res:
         return res
     return _verrevcmp(ra, rb)
+
+
+# ---------------------------------------------------------------- rpm / kernel
+
+_RPM_SEG_RE = re.compile(r"([0-9]+)|([A-Za-z]+)")
+_RPM_SEP_RE = re.compile(r"^[^A-Za-z0-9~^]+")
+
+
+def rpmvercmp(a: str, b: str) -> int:
+    """<0 if a<b, 0 if equal, >0 if a>b (rpmvercmp semantics: numeric and
+    alphabetic segments, numeric newer than alphabetic, "~" before everything,
+    "^" after the base version). Same algorithm as the awk copy in the agent
+    plug-in."""
+    while a or b:
+        a = _RPM_SEP_RE.sub("", a)
+        b = _RPM_SEP_RE.sub("", b)
+        if a.startswith("~") or b.startswith("~"):
+            if not a.startswith("~"):
+                return 1
+            if not b.startswith("~"):
+                return -1
+            a, b = a[1:], b[1:]
+            continue
+        if a.startswith("^") or b.startswith("^"):
+            if not a:
+                return -1
+            if not b:
+                return 1
+            if not a.startswith("^"):
+                return 1
+            if not b.startswith("^"):
+                return -1
+            a, b = a[1:], b[1:]
+            continue
+        if not a or not b:
+            break
+        ma = _RPM_SEG_RE.match(a)
+        mb = _RPM_SEG_RE.match(b)
+        assert ma and mb
+        if ma.group(1) is not None:
+            if mb.group(1) is None:
+                return 1
+            sa, sb = ma.group(1).lstrip("0"), mb.group(1).lstrip("0")
+            if len(sa) != len(sb):
+                return 1 if len(sa) > len(sb) else -1
+        else:
+            if mb.group(2) is None:
+                return -1
+            sa, sb = ma.group(2), mb.group(2)
+        if sa != sb:
+            return 1 if sa > sb else -1
+        a, b = a[ma.end():], b[mb.end():]
+    if not a and not b:
+        return 0
+    return -1 if not a else 1
+
+
+_DEB_FLAVOR_RE = re.compile(r"^[0-9][0-9.]*-[0-9][0-9.]*(\+[^-]*)?-(.*)$")
+_RPM_KEY_RE = re.compile(r"^[0-9][0-9.]*-[0-9.]*")
+
+
+def kernel_same_flavor(running: str, other: str) -> bool:
+    """True if kernel release `other` is the same flavor as `running`
+    (mirrors the agent plug-in): Debian/Ubuntu/SUSE <ver>-<abi>-<flavor> by
+    the part after <abi>, otherwise by the release tag without digits, so UEK (el8uek) and
+    RHCK (el8_10) are different flavors, el9_4 and el9_5 are the same."""
+    if re.search(r"-[0-9].*-[a-z]", running, re.DOTALL):
+        m = _DEB_FLAVOR_RE.match(running)
+        if m and m.group(2):
+            mo = _DEB_FLAVOR_RE.match(other)
+            return bool(mo) and mo.group(2) == m.group(2)
+
+    def key(release: str) -> str:
+        return re.sub(r"[0-9_]", "", _RPM_KEY_RE.sub("", release, count=1))
+
+    return key(running) == key(other)
+
+
+def kernel_is_newer(running: str, other: str) -> bool:
+    """True if `other` is a newer kernel of the same flavor as `running`"""
+    return kernel_same_flavor(running, other) and rpmvercmp(other, running) > 0
 
 
 # ---------------------------------------------------------------- ecosystems

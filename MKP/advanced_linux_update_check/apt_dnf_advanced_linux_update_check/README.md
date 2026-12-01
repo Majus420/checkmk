@@ -172,6 +172,7 @@ Tested before release:
 - apt: Ubuntu 24.04 with the real apt (security, normal, phased, repository errors, first-seen, minimum interval)
 - dnf 4.14 and zypper 1.14: real binaries against a test repository with security advisories/patches (CVEs, severity, multi-package patch, lock)
 - dpkg version comparison against `dpkg --compare-versions`: 1941 comparisons, 0 differences
+- rpm version comparison (newer kernel installed, Python and the awk copy in the agent plug-in) against `rpm.vercmp` of rpm 4.18; kernel flavors (UEK/RHCK, kernel-rt, +debug, el9_x, Debian/Ubuntu/SUSE flavors): `sh tests/test_kernel.sh` and `python3 tests/test_kernel.py`
 - all three checks on all three package managers, switching off tiers, escalation, end of life
 - rule sets against the Checkmk 2.5.0 plug-in APIs; MKP built with cmk-mkp-tool 3.0.0
 
