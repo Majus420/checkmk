@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.6 – 2026-12-01
+
+- Fix: Reboot Required reported "newer kernel installed" although the newest kernel was running (seen on Oracle Linux 8 with UEK: running 5.4.17-2136.361.4.5.el8uek, reported "-> 5.4.17-2136.361.4.el8uek"). The agent plug-in picked the newest kernel with `sort -V`, which ranks 361.4.el8uek above 361.4.5.el8uek. It now compares with rpm version semantics (rpmvercmp: numeric segment newer than alphabetic, `~` before everything)
+- Fix: on RHEL family hosts with several kernel flavors installed (UEK and RHCK on Oracle Linux, kernel-rt, +debug), a kernel of another flavor counted as "newer kernel". Only kernels of the running flavor are compared now (release tag without digits: el8uek ≠ el8_10, while el9_4 → el9_5 and fc39 → fc40 stay the same flavor). Debian/Ubuntu/SUSE: the flavor must match exactly (amd64 ≠ rt-amd64, before any kernel ending in -amd64 counted)
+- The check re-validates "reboot|kernel" lines of older agent plug-ins with the same rules and ignores wrong ones, so the false alarm disappears without re-baking the agents. Re-baking is still recommended: an old agent that picked the wrong kernel can hide a real newer kernel of the running flavor
+- Tests: `tests/test_kernel.sh` (agent section with fake /boot and uname, dash and bash, 20 scenarios incl. the reported host and mixed UEK/RHCK) and `tests/test_kernel.py` (Python and awk rpmvercmp against `rpm.vercmp` of rpm 4.18, flavor rules, re-check of old agent lines)
+
 ## 1.3.5 – 2026-11-27
 
 - Fix: on RHEL family hosts with an enabled source repository, source packages (`.src`, `.nosrc`) were reported as pending updates (seen on Oracle Linux 8: 82 of 112 "normal" updates). `dnf update` never installs them. The agent plug-in (dnf and yum) no longer lists them, and the check ignores them in output of older agent plug-ins, so the fix takes effect without re-baking agents

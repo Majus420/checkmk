@@ -5,7 +5,7 @@ linux_updates - check plug-ins for package updates on Linux
 
 Author:   Marius Gielnik
 Project:  https://github.com/Majus420/checkmk/tree/main/MKP/advanced_linux_update_check
-Version:  1.3.5
+Version:  1.3.6
 License:  GPL-2.0-or-later
 
 Section:  linux_updates (agent plug-in "linux_updates", deployed by the bakery
@@ -72,6 +72,7 @@ from cmk_addons.plugins.linux_updates.lib.common import (
     ecosystem_from_host,
     ensure_threatdb_fresh,
     fixed_cves,
+    kernel_is_newer,
     load_cve_info,
     load_ecosystem,
     load_meta,
@@ -165,6 +166,18 @@ def _i(value: str) -> int:
         return 0
 
 
+def _kernel_line_valid(detail: str) -> bool:
+    """Agent plug-ins up to 1.3.5 picked the "newest" kernel with sort -V and
+    from all flavors: 5.4.17-2136.361.4.el8uek counted as newer than the
+    running 5.4.17-2136.361.4.5.el8uek, and on hosts with UEK and RHCK the
+    other flavor counted too. Re-check "<running> -> <newest>" here, so the
+    fix works without re-baking the agents."""
+    running, sep, newest = detail.partition(" -> ")
+    if not sep or not running.strip() or not newest.strip():
+        return True
+    return kernel_is_newer(running.strip(), newest.strip())
+
+
 def parse_linux_updates(string_table: StringTable) -> Section | None:
     if not string_table:
         return None
@@ -239,6 +252,8 @@ def parse_linux_updates(string_table: StringTable) -> Section | None:
         elif key == "lastupgrade":
             s.last_upgrade = _f(rest[0])
         elif key == "reboot":
+            if rest[0] == "kernel" and not _kernel_line_valid(rest[2]):
+                continue
             s.reboot.append((rest[0], _f(rest[1]), rest[2]))
         elif key == "restart":
             s.restart.append(rest[0])

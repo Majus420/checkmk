@@ -5,7 +5,7 @@
 #
 # Author:   Marius Gielnik
 # Project:  https://github.com/Majus420/checkmk/tree/main/MKP/advanced_linux_update_check
-# Version:  1.3.5
+# Version:  1.3.6
 # License:  GPL-2.0-or-later
 #
 # Purpose:  Collects everything the "linux_updates" check plug-ins need:
@@ -46,7 +46,7 @@
 #           $MK_VARDIR/linux_updates.* may be deleted.
 # -----------------------------------------------------------------------------
 
-PLUGIN_VERSION="1.3.5"
+PLUGIN_VERSION="1.3.6"
 
 LC_ALL=C
 LANG=C
@@ -670,6 +670,18 @@ case "$BACKEND" in
 esac
 
 # ----------------------------------------------------- kernel (all backends)
+# The newest installed kernel of the same flavor as the running one is
+# compared with the running kernel using rpm version semantics
+# (rpmvercmp: numeric and alphabetic segments, a numeric segment is newer
+# than an alphabetic one, "~" sorts before everything). "sort -V" is wrong
+# for EL kernels: it ranks 5.4.17-2136.361.4.el8uek above
+# 5.4.17-2136.361.4.5.el8uek.
+# Flavor: Debian/Ubuntu/SUSE style <ver>-<abi>-<flavor> by the part after
+# <abi> (amd64 and rt-amd64, generic and lowlatency differ); otherwise
+# (RHEL family, Fedora, Amazon Linux) by the release tag with digits removed,
+# so UEK (el8uek) and RHCK (el8_10), kernel-rt or +debug kernels installed
+# side by side are not compared with each other, while el9_4 -> el9_5 and
+# fc39 -> fc40 still count as the same flavor.
 _run=$(uname -r)
 case "$_run" in
     *-[0-9]*-[a-z]*)
@@ -678,15 +690,64 @@ case "$_run" in
         ;;
     *) _flavor="" ;;
 esac
-if [ -n "$_flavor" ]; then
-    _cands=$(ls /boot/vmlinuz-*-"$_flavor" 2>/dev/null)
-else
-    _cands=$(ls /boot/vmlinuz-* 2>/dev/null | grep -v rescue)
-fi
-_newest=$(echo "$_cands" | sed 's|^/boot/vmlinuz-||' | grep . | sort -V | tail -n 1)
-if [ -n "$_newest" ] && [ "$_newest" != "$_run" ]; then
-    _top=$(printf '%s\n%s\n' "$_run" "$_newest" | sort -V | tail -n 1)
-    [ "$_top" = "$_newest" ] && echo "reboot|kernel|$(mtime "/boot/vmlinuz-$_newest")|$_run -> $_newest" >>"$TMP/extra"
+_newest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|^/boot/vmlinuz-||' | grep -v -e '^$' -e rescue |
+    LC_ALL=C awk -v run="$_run" -v flavor="$_flavor" '
+    function dflavor(s) {
+        if (match(s, /^[0-9][0-9.]*-[0-9][0-9.]*(\+[^-]*)?-/)) return substr(s, RLENGTH + 1)
+        return ""
+    }
+    function fkey(s) {
+        sub(/^[0-9][0-9.]*-[0-9.]*/, "", s)
+        gsub(/[0-9_]/, "", s)
+        return s
+    }
+    function vercmp(a, b,    ta, tb, sa, sb) {
+        while (a != "" || b != "") {
+            sub(/^[^A-Za-z0-9~^]+/, "", a)
+            sub(/^[^A-Za-z0-9~^]+/, "", b)
+            ta = substr(a, 1, 1)
+            tb = substr(b, 1, 1)
+            if (ta == "~" || tb == "~") {
+                if (ta != "~") return 1
+                if (tb != "~") return -1
+                a = substr(a, 2); b = substr(b, 2); continue
+            }
+            if (ta == "^" || tb == "^") {
+                if (ta == "") return -1
+                if (tb == "") return 1
+                if (ta != "^") return 1
+                if (tb != "^") return -1
+                a = substr(a, 2); b = substr(b, 2); continue
+            }
+            if (a == "" || b == "") break
+            if (ta ~ /[0-9]/) {
+                if (!match(b, /^[0-9]+/)) return 1
+                sb = substr(b, 1, RLENGTH); b = substr(b, RLENGTH + 1)
+                match(a, /^[0-9]+/)
+                sa = substr(a, 1, RLENGTH); a = substr(a, RLENGTH + 1)
+                sub(/^0+/, "", sa); sub(/^0+/, "", sb)
+                if (length(sa) != length(sb)) return length(sa) > length(sb) ? 1 : -1
+            } else {
+                if (!match(b, /^[A-Za-z]+/)) return -1
+                sb = substr(b, 1, RLENGTH); b = substr(b, RLENGTH + 1)
+                match(a, /^[A-Za-z]+/)
+                sa = substr(a, 1, RLENGTH); a = substr(a, RLENGTH + 1)
+            }
+            if (sa != sb) return sa > sb ? 1 : -1
+        }
+        if (a == "" && b == "") return 0
+        return a == "" ? -1 : 1
+    }
+    {
+        k = $0
+        if (flavor != "") {
+            if (dflavor(k) != flavor) next
+        } else if (fkey(k) != fkey(run)) next
+        if (best == "" || vercmp(k, best) > 0) best = k
+    }
+    END { if (best != "" && vercmp(best, run) > 0) print best }')
+if [ -n "$_newest" ]; then
+    echo "reboot|kernel|$(mtime "/boot/vmlinuz-$_newest")|$_run -> $_newest" >>"$TMP/extra"
 fi
 if [ "$CONTAINER" = "none" ] && [ ! -d "/lib/modules/$_run" ] && [ ! -d "/usr/lib/modules/$_run" ]; then
     echo "reboot|modules|0|$_run" >>"$TMP/extra"
